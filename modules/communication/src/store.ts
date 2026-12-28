@@ -1,7 +1,13 @@
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase, type Transaction } from "./database.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { command, plan, type Member } from "./contracts.js";
+import {
+  command,
+  plan,
+  turnLimit,
+  matchFields,
+  type Member,
+} from "./contracts.js";
 const record = plan.extend({
   task: z.string(),
   owner: z.string(),
@@ -21,35 +27,56 @@ function requireAccess(ok: unknown): asserts ok {
   if (!ok) throw Error("Access denied or stale request");
 }
 function execute(
-  db: DatabaseSync,
+  db: Transaction,
   org: string,
   project: string,
   user: string,
-  allowed: (name: string) => boolean,
-  maxTurns: number,
+  peers: ReadonlySet<string>,
+  maxTurns: z.infer<typeof turnLimit>,
   c: z.infer<typeof command>,
 ): Record<string, unknown> {
+  const allowed = (name: string) => peers.has(name);
   const scope = [org, project];
   const putTask = (t: z.infer<typeof record>) =>
-    db
-      .prepare(
-        "INSERT INTO tasks VALUES(?,?,?,?,?) ON CONFLICT(org,project,id) DO UPDATE SET active=excluded.active,data=excluded.data",
-      )
-      .run(...scope, t.task, Number(t.active), JSON.stringify(t));
-  const putEvent = (e: z.infer<typeof event>) =>
-    db
-      .prepare(
-        "INSERT INTO events VALUES(?,?,?,?,?,?) ON CONFLICT(org,project,sender,id) DO UPDATE SET data=excluded.data",
-      )
-      .run(...scope, e.sender, e.event, e.recipient, JSON.stringify(e));
+    db.run(
+      "INSERT INTO tasks VALUES(?,?,?,?,?) ON CONFLICT(org,project,id) DO UPDATE SET active=excluded.active,data=excluded.data",
+      ...scope,
+      t.task,
+      Number(t.active),
+      JSON.stringify(t),
+    );
+  const enqueue = (e: z.infer<typeof event> & { status: "queued" }) =>
+    db.run(
+      "INSERT INTO events VALUES(?,?,?,?,?,?)",
+      ...scope,
+      e.sender,
+      e.event,
+      e.recipient,
+      JSON.stringify(e),
+    );
+  const advance = (
+    e: z.infer<typeof event>,
+    status: "delivered" | "acknowledged",
+  ) => {
+    const previous = status === "delivered" ? "queued" : "delivered";
+    const update = db.run(
+      "UPDATE events SET data=? WHERE org=? AND project=? AND sender=? AND id=? AND json_extract(data,'$.status')=?",
+      JSON.stringify({ ...e, status }),
+      ...scope,
+      e.sender,
+      e.event,
+      previous,
+    );
+    requireAccess(update.changes === 1);
+    e.status = status;
+  };
   const messages = (condition: string, ...params: string[]) =>
     db
-      .prepare(
-        "SELECT data FROM events WHERE org=? AND project=? AND (" +
-          condition +
-          ") ORDER BY rowid",
+      .all(
+        `SELECT data FROM events WHERE org=? AND project=? AND (${condition}) ORDER BY rowid`,
+        ...scope,
+        ...params,
       )
-      .all(...scope, ...params)
       .map((r) => event.parse(JSON.parse(String(r["data"]))));
 
   if (c.op === "acknowledge") {
@@ -61,8 +88,7 @@ function execute(
     );
     requireAccess(e && allowed(e.sender) && e.status !== "queued");
     if (e.status !== "acknowledged") {
-      e.status = "acknowledged";
-      putEvent(e);
+      advance(e, "acknowledged");
     }
     return { status: e.status };
   }
@@ -78,9 +104,11 @@ function execute(
     putTask(t);
     return { task: t.task, revision: 1, operation: op };
   }
-  const row = db
-    .prepare("SELECT data FROM tasks WHERE org=? AND project=? AND id=?")
-    .get(...scope, c.task);
+  const row = db.get(
+    "SELECT data FROM tasks WHERE org=? AND project=? AND id=?",
+    ...scope,
+    c.task,
+  );
   requireAccess(row);
   const t = record.parse(JSON.parse(String(row["data"])));
   requireAccess(t.owner === user);
@@ -97,21 +125,23 @@ function execute(
       return { status: prev.status };
     }
     requireAccess(t.active);
-    const thread = messages(
-      "(sender=? AND recipient=?) OR (sender=? AND recipient=?)",
+    const thread = db.get(
+      "SELECT count(*) AS turns,max(json_extract(data,'$.disagreement')) AS disputed FROM events WHERE org=? AND project=? AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?))",
+      ...scope,
       user,
       c.recipient,
       c.recipient,
       user,
     );
-    if (thread.length >= maxTurns || thread.some((e) => e.disagreement))
+    const turns = Number(thread?.["turns"]);
+    if (turns >= maxTurns || thread?.["disputed"])
       return { status: "human review required" };
     const { op, ...fields } = c;
-    putEvent({ ...fields, sender: user, status: "queued" });
+    enqueue({ ...fields, sender: user, status: "queued" });
     return {
       operation: op,
       status: "queued",
-      humanReview: c.disagreement || thread.length + 1 >= maxTurns,
+      humanReview: c.disagreement || turns + 1 >= maxTurns,
     };
   }
   if ("revision" in c) requireAccess(t.active && t.revision === c.revision);
@@ -127,30 +157,32 @@ function execute(
   }
   const key = (o: typeof t) =>
     JSON.stringify([t.task, t.revision, o.task, o.revision]);
-  const tasks = db
-    .prepare(
-      "SELECT data FROM tasks WHERE org=? AND project=? AND active=1 AND id<>?",
-    )
-    .all(...scope, t.task)
-    .map((r) => record.parse(JSON.parse(String(r["data"]))));
+  const candidates = new Map<string, z.infer<typeof record>>();
+  if (t.active)
+    for (const field of matchFields) {
+      const rows = db.all(
+        `SELECT data FROM tasks WHERE org=? AND project=? AND active=1 AND json_extract(data,'$.${field}')=? AND json_extract(data,'$.owner')<>?`,
+        ...scope,
+        t[field],
+        user,
+      );
+      for (const row of rows) {
+        const candidate = record.parse(JSON.parse(String(row["data"])));
+        candidates.set(candidate.task, candidate);
+      }
+    }
+  const tasks = [...candidates.values()];
   const dismissed = new Set(
     db
-      .prepare(
+      .all(
         "SELECT evidence FROM dismissals WHERE org=? AND project=? AND task=?",
+        ...scope,
+        t.task,
       )
-      .all(...scope, t.task)
       .map((r) => r["evidence"]),
   );
   const matches = tasks
-    .filter(
-      (o) =>
-        t.active &&
-        o.active &&
-        o.owner !== user &&
-        allowed(o.owner) &&
-        !dismissed.has(key(o)) &&
-        (o.symbol === t.symbol || o.summary === t.summary || o.file === t.file),
-    )
+    .filter((o) => allowed(o.owner) && !dismissed.has(key(o)))
     .map((o) => {
       const incompatible =
         o.symbol === t.symbol &&
@@ -170,75 +202,101 @@ function execute(
       (o) => o.task === c.other && o.revision === c.otherRevision,
     );
     requireAccess(o);
-    db.prepare("INSERT INTO dismissals VALUES(?,?,?,?)").run(
-      ...scope,
-      t.task,
-      key(o),
-    );
+    db.run("INSERT INTO dismissals VALUES(?,?,?,?)", ...scope, t.task, key(o));
     return { dismissed: true };
   }
   if (c.op === "find_related_work") return { matches };
-  const history = messages("sender=? OR recipient=?", user, user).filter(
-    (e) =>
-      (e.sender === user || e.recipient === user) &&
-      allowed(e.sender) &&
-      allowed(e.recipient),
+  const pending = messages(
+    "recipient=? AND json_extract(data,'$.status')<>'acknowledged'",
+    user,
+  ).filter((e) => allowed(e.sender));
+  for (const e of pending) if (e.status === "queued") advance(e, "delivered");
+  let before = Number.MAX_SAFE_INTEGER;
+  if (c.before) {
+    const cursor = db.get(
+      "SELECT rowid,recipient FROM events WHERE org=? AND project=? AND sender=? AND id=?",
+      ...scope,
+      c.before.sender,
+      c.before.event,
+    );
+    requireAccess(
+      cursor &&
+        allowed(c.before.sender) &&
+        allowed(String(cursor["recipient"])) &&
+        (c.before.sender === user || cursor["recipient"] === user),
+    );
+    before = Number(cursor["rowid"]);
+  }
+  const visible = JSON.stringify([...peers]);
+  const pageSize = 50;
+  const rows = db.all(
+    "SELECT data FROM events WHERE org=? AND project=? AND rowid<? AND ((sender=? AND recipient IN (SELECT value FROM json_each(?))) OR (recipient=? AND sender IN (SELECT value FROM json_each(?)))) ORDER BY rowid DESC LIMIT ?",
+    ...scope,
+    before,
+    user,
+    visible,
+    user,
+    visible,
+    pageSize + 1,
   );
-  const pending = history.filter(
-    (e) => e.recipient === user && e.status !== "acknowledged",
+  const history = rows
+    .slice(0, pageSize)
+    .reverse()
+    .map((r) => event.parse(JSON.parse(String(r["data"]))));
+  const first = history[0];
+  const nextBefore =
+    rows.length > pageSize && first
+      ? { sender: first.sender, event: first.event }
+      : undefined;
+  const humanReview = Boolean(
+    db.get(
+      "SELECT 1 FROM (SELECT CASE WHEN sender=? THEN recipient ELSE sender END AS peer,json_extract(data,'$.disagreement') AS disputed FROM events WHERE org=? AND project=? AND (sender=? OR recipient=?)) WHERE peer IN (SELECT value FROM json_each(?)) GROUP BY peer HAVING count(*)>=? OR max(disputed)=1 LIMIT 1",
+      user,
+      ...scope,
+      user,
+      user,
+      visible,
+      maxTurns,
+    ),
   );
-  for (const e of pending)
-    if (e.status === "queued") {
-      e.status = "delivered";
-      putEvent(e);
-    }
-  const turns = new Map<string, number>();
-  const humanReview = history.some((e) => {
-    const peer = e.sender === user ? e.recipient : e.sender;
-    const count = (turns.get(peer) ?? 0) + 1;
-    turns.set(peer, count);
-    return e.disagreement || count >= maxTurns;
-  });
-  return { matches, pending, history, humanReview };
+  return { matches, pending, history, nextBefore, humanReview };
 }
 export function openStore(
   path: string,
   members: () => Member[],
-  maxTurns: number,
+  limit: number,
+  busyTimeoutMs: number,
 ) {
-  const db = new DatabaseSync(path);
-
-  db.exec(`
-CREATE TABLE IF NOT EXISTS tasks(org TEXT,project TEXT,id TEXT,active INTEGER,data TEXT,PRIMARY KEY(org,project,id));
-CREATE TABLE IF NOT EXISTS events(org TEXT,project TEXT,sender TEXT,id TEXT,recipient TEXT,data TEXT,PRIMARY KEY(org,project,sender,id));
-CREATE INDEX IF NOT EXISTS inbox ON events(org,project,recipient);
-CREATE TABLE IF NOT EXISTS dismissals(org TEXT,project TEXT,task TEXT,evidence TEXT,PRIMARY KEY(org,project,task,evidence));
-CREATE TABLE IF NOT EXISTS usage(org TEXT,project TEXT,calls INTEGER,PRIMARY KEY(org,project));
-`);
-  const count = db.prepare(
-    "INSERT INTO usage VALUES(?,?,1) ON CONFLICT(org,project) DO UPDATE SET calls=calls+1",
-  );
+  const maxTurns = turnLimit.parse(limit);
+  const db = openDatabase(path, busyTimeoutMs);
   return {
     close: () => db.close(),
     run(actor: Member, input: unknown) {
       const { org, project, user } = actor;
-      const roster = members();
-      const allowed = (name: string) =>
-        roster.some(
-          (m) => m.org === org && m.project === project && m.user === name,
-        );
-      requireAccess(allowed(user));
+      const peers = new Set(
+        members()
+          .filter((m) => m.org === org && m.project === project)
+          .map((m) => m.user),
+      );
+      requireAccess(peers.has(user));
       const c = command.parse(input);
-      db.exec("BEGIN IMMEDIATE");
-      try {
-        const result = execute(db, org, project, user, allowed, maxTurns, c);
-        count.run(org, project);
-        db.exec("COMMIT");
+      return db.run((transaction) => {
+        const result = execute(
+          transaction,
+          org,
+          project,
+          user,
+          peers,
+          maxTurns,
+          c,
+        );
+        transaction.run(
+          "INSERT INTO usage VALUES(?,?,1) ON CONFLICT(org,project) DO UPDATE SET calls=calls+1",
+          org,
+          project,
+        );
         return result;
-      } catch (error) {
-        db.exec("ROLLBACK");
-        throw error;
-      }
+      });
     },
   };
 }

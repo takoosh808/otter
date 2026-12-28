@@ -19,10 +19,11 @@ it("persists an offline message, rejects spoofed and revoked callers, and limits
   const members = [alice, bob, eve];
   const start = () =>
     serve(() => ({
-      database: join(dir, "test.db"),
+      database: join(dir, "private", "test.db"),
       members,
       port: 0,
       maxTurns: 2,
+      busyTimeoutMs: 500,
     }));
   let server = start();
   async function stop() {

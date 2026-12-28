@@ -61,4 +61,35 @@ export default [
       ].map((name) => ["@typescript-eslint/" + name, "error"]),
     ),
   },
+  {
+    files: ["modules/communication/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
+    ignores: ["modules/communication/src/database.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "node:sqlite",
+              message:
+                "Use the communication database adapter for private storage and atomic writes.",
+            },
+          ],
+        },
+      ],
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            ":matches(ImportExpression[source.value='node:sqlite'], ImportExpression[source.quasis.0.value.cooked='node:sqlite'][source.expressions.length=0])",
+          message: "Use the communication database adapter.",
+        },
+        {
+          selector:
+            ":matches(CallExpression[callee.name='require'], CallExpression[callee.property.name='getBuiltinModule']):matches([arguments.0.value='node:sqlite'],[arguments.0.quasis.0.value.cooked='node:sqlite'][arguments.0.expressions.length=0])",
+          message: "Use the communication database adapter.",
+        },
+      ],
+    },
+  },
 ];

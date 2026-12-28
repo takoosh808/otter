@@ -35,7 +35,9 @@ export const tools = {
     content: text,
     disagreement: z.boolean().default(false),
   }),
-  sync_context: task,
+  sync_context: task.extend({
+    before: z.strictObject({ sender: id, event: id }).optional(),
+  }),
   acknowledge: z.strictObject({ sender: id, event: id }),
 };
 export const command = z.discriminatedUnion("op", [
@@ -48,3 +50,18 @@ export const command = z.discriminatedUnion("op", [
   tools.sync_context.extend({ op: z.literal("sync_context") }),
   tools.acknowledge.extend({ op: z.literal("acknowledge") }),
 ]);
+
+export const turnLimit = z.number().int().positive().brand<"TurnLimit">();
+
+export const busyTimeout = z
+  .number()
+  .int()
+  .min(1)
+  .max(1000)
+  .brand<"BusyTimeoutMs">();
+
+export const matchFields = [
+  "symbol",
+  "file",
+  "summary",
+] as const satisfies readonly (keyof z.infer<typeof plan>)[];

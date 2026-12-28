@@ -7,12 +7,13 @@ import {
   CallToolRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { member, tools } from "./contracts.js";
+import { member, tools, turnLimit, busyTimeout } from "./contracts.js";
 import { openStore } from "./store.js";
 const config = z.strictObject({
   database: z.string().min(1),
   port: z.number().int().min(0).max(65535),
-  maxTurns: z.number().int().positive(),
+  maxTurns: turnLimit,
+  busyTimeoutMs: busyTimeout,
   members: z
     .array(member.extend({ token: z.string().regex(/^[a-zA-Z0-9_-]{32,}$/) }))
     .refine((ms) => new Set(ms.map((m) => m.token)).size === ms.length),
@@ -28,6 +29,7 @@ export function serve(settings: () => unknown) {
     initial.database,
     () => read().members,
     initial.maxTurns,
+    initial.busyTimeoutMs,
   );
   const http = createServer((req, res) => {
     if (
