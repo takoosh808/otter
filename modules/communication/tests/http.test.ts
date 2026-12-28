@@ -68,6 +68,9 @@ it("persists an offline message, rejects spoofed and revoked callers, and limits
         summary: "password=private",
       }),
     ).toBe("denied");
+    expect(
+      await call(alice, "register_task", { ...fields, summary: alice.token }),
+    ).toBe("denied");
     const a = await call(alice, "register_task", fields);
     const b = await call(bob, "register_task", {
       ...fields,

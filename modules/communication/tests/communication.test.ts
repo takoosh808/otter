@@ -80,3 +80,18 @@ it("tracks evidence, revisions, private replies, retries and revocation", () => 
     store.close();
   }
 });
+it.each([
+  "token=fixture",
+  "secret=fixture",
+  "api_key fixture",
+  "Bearer: fixture",
+])("rejects credential-shaped input %s", (summary) => {
+  const store = openStore(":memory:", () => [alice], 3);
+  try {
+    expect(() =>
+      store.run(alice, { op: "register_task", ...plan, summary }),
+    ).toThrow();
+  } finally {
+    store.close();
+  }
+});

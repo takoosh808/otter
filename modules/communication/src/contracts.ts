@@ -9,7 +9,9 @@ const text = z
   .max(500)
   .refine(
     (s) =>
-      !/(bearer\s|password\s*[:=]|sk-|-----BEGIN|api[_-]?key\s*[:=])/i.test(s),
+      !/(?:bearer|password|token|secret|api[_-]?key)["']?(?:\s*[:=]|\s+\S)|\bsk-|-----BEGIN|\bgh[pousr]_/i.test(
+        s,
+      ),
   );
 export const plan = z.strictObject({
   summary: text,

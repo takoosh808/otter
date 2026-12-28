@@ -63,7 +63,13 @@ export function serve(settings: () => unknown) {
       server.setRequestHandler(CallToolRequestSchema, ({ params }) => {
         try {
           const actor = identify();
-          if (!actor) throw Error();
+          if (
+            !actor ||
+            read().members.some((m) =>
+              JSON.stringify(params.arguments ?? {}).includes(m.token),
+            )
+          )
+            throw Error();
           const result = store.run(actor, {
             ...params.arguments,
             op: params.name,
