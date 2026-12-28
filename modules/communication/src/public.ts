@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage } from "node:http";
 import { readFileSync } from "node:fs";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -9,6 +9,27 @@ import {
 import { z } from "zod";
 import { member, tools, turnLimit, busyTimeout } from "./contracts.js";
 import { openStore } from "./store.js";
+const requestLimit = 64 * 1024;
+const envelope = z.record(z.string(), z.unknown()).brand<"BoundedRequest">();
+async function requestBody(
+  req: IncomingMessage,
+): Promise<z.infer<typeof envelope> | 400 | 413 | undefined> {
+  if (req.method !== "POST") return undefined;
+  if (Number(req.headers["content-length"]) > requestLimit) return 413;
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    if (!Buffer.isBuffer(chunk)) return 400;
+    size += chunk.length;
+    if (size > requestLimit) return 413;
+    chunks.push(chunk);
+  }
+  try {
+    return envelope.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+  } catch {
+    return 400;
+  }
+}
 const config = z.strictObject({
   database: z.string().min(1),
   port: z.number().int().min(0).max(65535),
@@ -47,6 +68,11 @@ export function serve(settings: () => unknown) {
     async function respond() {
       if (!identify()) {
         res.writeHead(401).end();
+        return;
+      }
+      const body = await requestBody(req);
+      if (typeof body === "number") {
+        res.writeHead(body, { Connection: "close" }).end();
         return;
       }
       const server = new Server(
@@ -90,7 +116,7 @@ export function serve(settings: () => unknown) {
         }
       });
       await server.connect(transport);
-      await transport.handleRequest(req, res);
+      await transport.handleRequest(req, res, body);
     }
     void respond().catch(() => {
       if (!res.headersSent) res.writeHead(503);

@@ -49,6 +49,7 @@ CREATE INDEX IF NOT EXISTS inbox ON events(org,project,recipient);
 CREATE INDEX IF NOT EXISTS pending_messages ON events(org,project,recipient) WHERE json_extract(data,'$.status')<>'acknowledged';
 CREATE INDEX IF NOT EXISTS sent ON events(org,project,sender);
 CREATE INDEX IF NOT EXISTS conversation ON events(org,project,sender,recipient);
+CREATE INDEX IF NOT EXISTS disputes ON events(org,project,sender,recipient) WHERE json_extract(data,'$.disagreement')=1;
 CREATE TABLE IF NOT EXISTS dismissals(org TEXT,project TEXT,task TEXT,evidence TEXT,PRIMARY KEY(org,project,task,evidence));
 CREATE TABLE IF NOT EXISTS usage(org TEXT,project TEXT,calls INTEGER,PRIMARY KEY(org,project));
 `);

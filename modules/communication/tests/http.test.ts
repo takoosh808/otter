@@ -1,3 +1,4 @@
+import { request } from "node:http";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -52,6 +53,34 @@ it("persists an offline message, rejects spoofed and revoked callers, and limits
   }
   try {
     await once(server, "listening");
+    expect(
+      await call(alice, "register_task", { summary: "a".repeat(65536) }),
+    ).toBe(413);
+    const address = server.address();
+    if (!address || typeof address === "string") throw Error();
+    const status = await new Promise((resolve, reject) => {
+      const req = request(
+        {
+          host: "127.0.0.1",
+          port: address.port,
+          path: "/mcp",
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + alice.token,
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+          },
+        },
+        (response) => {
+          response.resume();
+          resolve(response.statusCode);
+        },
+      );
+      req.on("error", reject);
+      req.write("a".repeat(32768));
+      req.end("b".repeat(32769));
+    });
+    expect(status).toBe(413);
     const fields = {
       summary: "session",
       branch: "main",

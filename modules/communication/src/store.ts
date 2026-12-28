@@ -37,6 +37,20 @@ function execute(
 ): Record<string, unknown> {
   const allowed = (name: string) => peers.has(name);
   const scope = [org, project];
+  const needsReview = (peer: string, limit: z.infer<typeof turnLimit>) => {
+    const args = [...scope, user, peer, ...scope, peer, user];
+    return Boolean(
+      db.get(
+        "SELECT 1 FROM events WHERE org=? AND project=? AND sender=? AND recipient=? AND json_extract(data,'$.disagreement')=1 UNION ALL SELECT 1 FROM events WHERE org=? AND project=? AND sender=? AND recipient=? AND json_extract(data,'$.disagreement')=1 LIMIT 1",
+        ...args,
+      ) ||
+      db.get(
+        "SELECT 1 FROM events WHERE org=? AND project=? AND sender=? AND recipient=? UNION ALL SELECT 1 FROM events WHERE org=? AND project=? AND sender=? AND recipient=? LIMIT 1 OFFSET ?",
+        ...args,
+        limit - 1,
+      ),
+    );
+  };
   const putTask = (t: z.infer<typeof record>) =>
     db.run(
       "INSERT INTO tasks VALUES(?,?,?,?,?) ON CONFLICT(org,project,id) DO UPDATE SET active=excluded.active,data=excluded.data",
@@ -125,23 +139,14 @@ function execute(
       return { status: prev.status };
     }
     requireAccess(t.active);
-    const thread = db.get(
-      "SELECT count(*) AS turns,max(json_extract(data,'$.disagreement')) AS disputed FROM events WHERE org=? AND project=? AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?))",
-      ...scope,
-      user,
-      c.recipient,
-      c.recipient,
-      user,
-    );
-    const turns = Number(thread?.["turns"]);
-    if (turns >= maxTurns || thread?.["disputed"])
+    if (needsReview(c.recipient, maxTurns))
       return { status: "human review required" };
     const { op, ...fields } = c;
     enqueue({ ...fields, sender: user, status: "queued" });
     return {
       operation: op,
       status: "queued",
-      humanReview: c.disagreement || turns + 1 >= maxTurns,
+      humanReview: needsReview(c.recipient, maxTurns),
     };
   }
   if ("revision" in c) requireAccess(t.active && t.revision === c.revision);
@@ -248,16 +253,8 @@ function execute(
     rows.length > pageSize && first
       ? { sender: first.sender, event: first.event }
       : undefined;
-  const humanReview = Boolean(
-    db.get(
-      "SELECT 1 FROM (SELECT CASE WHEN sender=? THEN recipient ELSE sender END AS peer,json_extract(data,'$.disagreement') AS disputed FROM events WHERE org=? AND project=? AND (sender=? OR recipient=?)) WHERE peer IN (SELECT value FROM json_each(?)) GROUP BY peer HAVING count(*)>=? OR max(disputed)=1 LIMIT 1",
-      user,
-      ...scope,
-      user,
-      user,
-      visible,
-      maxTurns,
-    ),
+  const humanReview = [...peers].some(
+    (peer) => peer !== user && needsReview(peer, maxTurns),
   );
   return { matches, pending, history, nextBefore, humanReview };
 }
