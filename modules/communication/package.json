@@ -1,0 +1,14 @@
+{
+  "name": "@app/communication",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/public.js",
+    "./contracts": "./dist/contracts.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@types/node": "^24.19.5",
+    "zod": "4.1.13"
+  }
+}
