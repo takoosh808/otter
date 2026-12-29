@@ -11,7 +11,9 @@
     "lint": "eslint . --max-warnings 0 --no-inline-config",
     "architecture": "depcruise modules --config .dependency-cruiser.cjs",
     "test": "vitest run",
-    "check": "tsc -b && eslint . --max-warnings 0 --no-inline-config && depcruise modules --config .dependency-cruiser.cjs && vitest run && prettier --check modules"
+    "check": "tsc -b && node tools.mjs --filter @app/dashboard bundle && eslint . --max-warnings 0 --no-inline-config && depcruise modules --config .dependency-cruiser.cjs && vitest run && prettier --check modules",
+    "bundle": "node tools.mjs --filter @app/dashboard bundle",
+    "pilot": "node modules/communication/dist/public.js --sample"
   },
   "devDependencies": {
     "typescript": "5.9.3",

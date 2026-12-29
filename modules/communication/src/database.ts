@@ -1,3 +1,4 @@
+import { knowledgeSql } from "./knowledge-schema.js";
 import { securePath } from "./storage.js";
 import { matchFields, busyTimeout } from "./contracts.js";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -43,6 +44,8 @@ export function openDatabase(path: string, busyTimeoutMs: number) {
 
   try {
     db.exec(`
+${knowledgeSql}
+CREATE TABLE IF NOT EXISTS sharing(org TEXT,project TEXT,user TEXT,enabled INTEGER,summary TEXT,PRIMARY KEY(org,project,user));
 CREATE TABLE IF NOT EXISTS tasks(org TEXT,project TEXT,id TEXT,active INTEGER,data TEXT,PRIMARY KEY(org,project,id));
 CREATE TABLE IF NOT EXISTS events(org TEXT,project TEXT,sender TEXT,id TEXT,recipient TEXT,data TEXT,PRIMARY KEY(org,project,sender,id));
 CREATE INDEX IF NOT EXISTS inbox ON events(org,project,recipient);
