@@ -98,7 +98,7 @@ export function search(db: Transaction, actor: Member, query: string) {
   const scope = scopeOf(actor);
   const indexed =
     identifier &&
-    /^[a-z0-9 ]+$/u.test(phrase) &&
+    decision.shape.id.safeParse(query).success &&
     words.length === normalized.length;
   const candidates = indexed
     ? undefined
@@ -212,12 +212,18 @@ export function sync(
   const reset =
     !prior || !confirmed || [...prior.keys()].some((id) => !current.has(id));
   const session = randomUUID();
-  remember(sessions, session, { scope, revisions: current });
+  const changed = reset
+    ? records
+    : records.filter((record) => prior?.get(record.id) !== record.revision);
+  remember(sessions, session, {
+    scope,
+    revisions: prior && !reset && !changed.length ? prior : current,
+  });
   return {
     session,
     reset,
-    decisions: records
-      .filter((record) => reset || prior?.get(record.id) !== record.revision)
-      .map((record) => decision.parse(JSON.parse(String(record.data)))),
+    decisions: changed.map((record) =>
+      decision.parse(JSON.parse(String(record.data))),
+    ),
   };
 }
