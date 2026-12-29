@@ -435,3 +435,64 @@ it("preserves the predecessor across edits and denies retargeting before superse
   expect(run({ op: "sync_knowledge" }).decisions).toEqual([current, unrelated]);
   expect(() => run({ op: "get_knowledge", id: prior.id })).toThrow();
 });
+
+it("ranks exact decision IDs alongside visible citations and drops superseded matches", () => {
+  const { run, propose, review } = setup();
+  const target = review(propose());
+  const citation = review(
+    propose({ ...proposal, rationale: "See " + target.id }),
+  );
+  review(
+    propose({ ...proposal, rationale: target.id, audience: ["Alice", "Bob"] }),
+  );
+  const search = { op: "search_knowledge", query: target.id };
+  expect(run(search, charlie).decisions).toEqual([target, citation]);
+  review(propose({ ...proposal, predecessor: target.id }));
+  expect(run(search, charlie).decisions).toEqual([citation]);
+  expect(run(search, eve).decisions).toEqual([]);
+});
+
+it("requires explicit complete retention and resets cursors after access changes", () => {
+  const { run, peers, propose, review } = setup();
+  const first = review(propose());
+  const op = "sync_knowledge";
+  const { session } = run({ op }, charlie);
+  const cursor = { op, session, retainedAll: true };
+  expect(run(cursor, charlie)).toMatchObject({ reset: false, decisions: [] });
+  expect(run(cursor, eve)).toMatchObject({ reset: true, decisions: [] });
+  expect(run({ op, session }, charlie)).toMatchObject({
+    reset: true,
+    decisions: [first],
+  });
+  expect(run({ ...cursor, retainedAll: false }, charlie)).toMatchObject({
+    reset: true,
+    decisions: [first],
+  });
+  expect(() => run({ ...cursor, retained: [] }, charlie)).toThrow();
+  peers.delete("Eve");
+  expect(run(cursor, charlie)).toMatchObject({
+    reset: true,
+    decisions: [first],
+  });
+  const fresh = run({ op }, charlie);
+  peers.delete("Charlie");
+  review(
+    propose({ ...proposal, predecessor: first.id, audience: ["Alice", "Bob"] }),
+  );
+  peers.add("Charlie");
+  expect(run({ ...cursor, session: fresh.session }, charlie)).toMatchObject({
+    reset: true,
+    decisions: [],
+  });
+});
+
+it("keeps an exact ID first when five newer decisions cite it as evidence", () => {
+  const { run, propose, review } = setup();
+  const target = review(propose());
+  const citations = Array.from({ length: 5 }, () =>
+    review(propose({ ...proposal, evidence: [target.id] })),
+  );
+  expect(
+    run({ op: "search_knowledge", query: target.id }, charlie).decisions,
+  ).toEqual([target, ...citations.reverse().slice(0, 4)]);
+});

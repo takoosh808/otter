@@ -47,6 +47,12 @@ export const knowledgeTools = {
   get_knowledge: z.strictObject({ id }),
   sync_knowledge: z.strictObject({
     session: id.optional(),
+    retainedAll: z
+      .boolean()
+      .optional()
+      .describe(
+        "Send true with the previous session only if all synced decisions are still available. Omit after compaction. Do not combine with retained.",
+      ),
     retained: z.array(revisionRef).max(1000).optional(),
   }),
 };
@@ -63,7 +69,9 @@ export const knowledgeCommand = z.discriminatedUnion("op", [
   knowledgeTools.propose_decision.extend({ op: z.literal("propose_decision") }),
   knowledgeTools.search_knowledge.extend({ op: z.literal("search_knowledge") }),
   knowledgeTools.get_knowledge.extend({ op: z.literal("get_knowledge") }),
-  knowledgeTools.sync_knowledge.extend({ op: z.literal("sync_knowledge") }),
+  knowledgeTools.sync_knowledge
+    .extend({ op: z.literal("sync_knowledge") })
+    .refine((c) => c.retainedAll === undefined || c.retained === undefined),
   humanTools.review_decision.extend({ op: z.literal("review_decision") }),
   humanTools.dashboard.extend({ op: z.literal("dashboard") }),
   humanTools.simulate_absence.extend({ op: z.literal("simulate_absence") }),

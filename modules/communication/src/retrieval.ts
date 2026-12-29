@@ -82,7 +82,10 @@ function remember<T>(map: Map<string, T>, key: string, value: T) {
   map.set(key, value);
 }
 const rankings = new Map<string, string[]>();
-const sessions = new Map<string, { scope: string; retained: string }>();
+const sessions = new Map<
+  string,
+  { scope: string; revisions: ReadonlyMap<string, number> }
+>();
 export function scopeOf(actor: Member) {
   return [actor.org, actor.project, actor.user];
 }
@@ -93,30 +96,45 @@ export function search(db: Transaction, actor: Member, query: string) {
   const words = [...new Set(normalized)];
   if (!words.length) return [];
   const scope = scopeOf(actor);
-  const candidates = db.all(
-    "SELECT id,version FROM knowledge_visible WHERE org=? AND project=? AND viewer=? AND status='approved' ORDER BY version DESC",
-    ...scope,
-  );
-  const key = fingerprint([scope, model, query, candidates]);
-  let ranked = rankings.get(key);
+  const indexed =
+    identifier &&
+    /^[a-z0-9 ]+$/u.test(phrase) &&
+    words.length === normalized.length;
+  const candidates = indexed
+    ? undefined
+    : db.all(
+        "SELECT id,version FROM knowledge_visible WHERE org=? AND project=? AND viewer=? AND status='approved' ORDER BY version DESC",
+        ...scope,
+      );
+  const key = candidates && fingerprint([scope, model, query, candidates]);
+  let ranked = key ? rankings.get(key) : undefined;
   if (!ranked) {
     const matches = db.all(
       "SELECT k.version FROM knowledge_fts JOIN knowledge_visible k ON k.version=knowledge_fts.rowid WHERE k.org=? AND k.project=? AND k.viewer=? AND k.status='approved' AND knowledge_fts MATCH ?",
       ...scope,
-      words.map((word) => '"' + word + '"').join(" OR "),
+      indexed
+        ? '"' + phrase + '"'
+        : words.map((word) => '"' + word + '"').join(" OR "),
     );
     const matched = new Set(matches.map((row) => row["version"]));
     const features = embedding(words);
-    const rows = db.all(
-      "SELECT k.version,k.data,v.model,v.features FROM knowledge_visible k JOIN knowledge_vectors v ON k.version=v.version WHERE k.org=? AND k.project=? AND k.viewer=? AND k.status='approved' ORDER BY k.version DESC",
-      ...scope,
-    );
+    const visibleVectors =
+      "SELECT k.version,k.data,v.model,v.features FROM knowledge_visible k JOIN knowledge_vectors v ON k.version=v.version WHERE k.org=? AND k.project=? AND k.viewer=? AND k.status='approved'";
+    const rows = indexed
+      ? db.all(
+          `${visibleVectors} AND k.version IN (SELECT value FROM json_each(?) UNION ALL SELECT version FROM knowledge_visible WHERE org=? AND project=? AND viewer=? AND status='approved' AND id=?) ORDER BY k.version DESC`,
+          ...scope,
+          JSON.stringify([...matched]),
+          ...scope,
+          query,
+        )
+      : db.all(`${visibleVectors} ORDER BY k.version DESC`, ...scope);
     const scores = rows.map((row) => {
       const record = decision.parse(JSON.parse(String(row["data"])));
+      if (record.id === query) return { id: record.id, score: 5 };
       const tokens = terms(record);
       if (
         identifier &&
-        record.id !== query &&
         !(" " + tokens.join(" ") + " ").includes(" " + phrase + " ")
       )
         return { id: record.id, score: 0 };
@@ -154,7 +172,7 @@ export function search(db: Transaction, actor: Member, query: string) {
       .sort((a, b) => b.score - a.score)
       .slice(0, 5)
       .map((item) => item.id);
-    remember(rankings, key, ranked);
+    if (key) remember(rankings, key, ranked);
   }
   return ranked.flatMap((id) => {
     const row = db.get(
@@ -166,31 +184,40 @@ export function search(db: Transaction, actor: Member, query: string) {
   });
 }
 export function sync(
+  db: Transaction,
   actor: Member,
   peers: ReadonlySet<string>,
-  records: Decision[],
   input: Extract<KnowledgeCommand, { op: "sync_knowledge" }>,
 ) {
   const scope = fingerprint([scopeOf(actor), [...peers].sort()]);
   const previous = input.session ? sessions.get(input.session) : undefined;
-  const retained = input.retained ?? [];
+  const prior = previous?.scope === scope ? previous.revisions : undefined;
+  const records = db
+    .all(
+      "SELECT id,revision,data FROM knowledge_visible WHERE org=? AND project=? AND viewer=? AND status='approved' ORDER BY version DESC",
+      ...scopeOf(actor),
+    )
+    .map((row) => ({
+      id: String(row["id"]),
+      revision: Number(row["revision"]),
+      data: row["data"],
+    }));
   const current = new Map(records.map((d) => [d.id, d.revision]));
-  const digest = (refs: { id: string; revision: number }[]) =>
-    fingerprint(refs.map((r) => [r.id, r.revision]).sort());
+  const confirmed =
+    input.retainedAll === true ||
+    (input.retained !== undefined &&
+      input.retained.length === prior?.size &&
+      new Set(input.retained.map((ref) => ref.id)).size === prior.size &&
+      input.retained.every((ref) => prior.get(ref.id) === ref.revision));
   const reset =
-    !previous ||
-    previous.scope !== scope ||
-    !input.retained ||
-    previous.retained !== digest(retained) ||
-    retained.some((ref) => !current.has(ref.id));
+    !prior || !confirmed || [...prior.keys()].some((id) => !current.has(id));
   const session = randomUUID();
-  remember(sessions, session, { scope, retained: digest(records) });
-  const prior = new Map(retained.map((r) => [r.id, r.revision]));
+  remember(sessions, session, { scope, revisions: current });
   return {
     session,
     reset,
-    decisions: reset
-      ? records
-      : records.filter((record) => prior.get(record.id) !== record.revision),
+    decisions: records
+      .filter((record) => reset || prior?.get(record.id) !== record.revision)
+      .map((record) => decision.parse(JSON.parse(String(record.data)))),
   };
 }

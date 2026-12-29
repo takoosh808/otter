@@ -211,9 +211,22 @@ it("requires a human review of the exact current revision, then retrieves its ev
       decision: current,
     });
     const fresh = await p.connect(p.charlie);
-    expect(await call(fresh, "sync_knowledge")).toMatchObject({
+    const initial = await call(fresh, "sync_knowledge");
+    expect(initial).toMatchObject({
+      reset: true,
       decisions: [{ id, status: "approved" }],
     });
+    const cursor = z.object({ session: z.string().min(1) });
+    const delta = await call(fresh, "sync_knowledge", {
+      session: cursor.parse(initial).session,
+      retainedAll: true,
+    });
+    expect(delta).toMatchObject({ reset: false, decisions: [] });
+    expect(
+      await call(fresh, "sync_knowledge", {
+        session: cursor.parse(delta).session,
+      }),
+    ).toMatchObject({ reset: true, decisions: [current] });
     expect(await call(fresh, "get_knowledge", { id })).toMatchObject({
       decision: current,
     });

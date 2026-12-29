@@ -171,12 +171,11 @@ function review(
     ),
   };
 }
-function visible(db: Transaction, actor: Member, all: boolean) {
+function visible(db: Transaction, actor: Member) {
   return db
     .all(
-      "SELECT data FROM knowledge_visible WHERE org=? AND project=? AND viewer=? AND (?=1 OR status='approved') ORDER BY version DESC",
+      "SELECT data FROM knowledge_visible WHERE org=? AND project=? AND viewer=? ORDER BY version DESC",
       ...scopeOf(actor),
-      Number(all),
     )
     .map((row) => decision.parse(JSON.parse(String(row["data"]))));
 }
@@ -276,7 +275,7 @@ export function knowledge(
       return { decisions };
     }
     case "sync_knowledge": {
-      const result = sync(actor, peers, visible(db, actor, false), c);
+      const result = sync(db, actor, peers, c);
       recordReads(db, actor, human, c.op, result.decisions);
       return result;
     }
@@ -298,7 +297,7 @@ AND (x.reader=v.viewer OR json_extract(a.data,'$.author')=v.viewer)
         ...scopeOf(actor),
         ...scopeOf(actor),
       );
-      return { decisions: visible(db, actor, true), activity };
+      return { decisions: visible(db, actor), activity };
     }
     case "simulate_absence":
       return simulate(db, actor, peers, c.user);
