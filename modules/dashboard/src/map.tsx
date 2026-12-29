@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowUpRight, GitBranch, Users, Waypoints } from "lucide-react";
-import { impacts, type Impact, type Session } from "./api.js";
+import { impacts, type Session } from "./api.js";
+import { currentSimulation, type Simulation } from "./absence.js";
 export function MapView({
   s,
   open,
@@ -8,8 +9,10 @@ export function MapView({
   s: Session;
   open: (id: string) => void;
 }) {
-  const [who, setWho] = useState(s.data.user);
-  const [report, setReport] = useState<Impact[]>();
+  const [selected, setWho] = useState(s.data.user);
+  const who = s.data.peers.includes(selected) ? selected : s.data.user;
+  const [simulation, setReport] = useState<Simulation>();
+  const report = currentSimulation(s.refreshKey, who, simulation);
   const decisions = s.data.decisions.filter((d) => d.status === "approved");
   const components = [...new Set(decisions.flatMap((d) => d.components))];
   async function simulate() {
@@ -17,7 +20,13 @@ export function MapView({
       { op: "simulate_absence", user: who },
       impacts,
     );
-    setReport(result?.impacts);
+    setReport(
+      result && {
+        snapshot: s.refreshKey,
+        subject: who,
+        impacts: result.impacts,
+      },
+    );
   }
   return (
     <section className="single network">
@@ -30,6 +39,7 @@ export function MapView({
           Simulate absence
           <select
             name="person"
+            disabled={s.busy}
             value={who}
             onChange={(e) => {
               setWho(e.target.value);
@@ -56,8 +66,9 @@ export function MapView({
       </div>
       {report && (
         <p role="status">
-          {report.length} affected components without {who}. Access is
-          unchanged.
+          {report.length} affected{" "}
+          {report.length === 1 ? "component" : "components"} without {who}.
+          Access is unchanged.
         </p>
       )}
       {!components.length && (
