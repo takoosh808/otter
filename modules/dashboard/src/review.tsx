@@ -478,7 +478,10 @@ function SelectedReview({ session, decision, onDone }: Props) {
         <Draft
           session={session}
           decision={decision}
-          onDone={onDone}
+          onDone={() => {
+            setEditing(false);
+            onDone();
+          }}
           cancel={() => (decision ? toggle(false) : onDone())}
         />
       ) : (
