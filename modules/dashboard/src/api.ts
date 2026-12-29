@@ -186,6 +186,7 @@ export async function request<T>(
 }
 
 export type Session = {
+  refreshKey: number;
   data: Dashboard;
   busy: boolean;
   offline: boolean;
